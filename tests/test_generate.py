@@ -8,6 +8,9 @@ prove the template actually renders them.
 See tests/fixtures/README.md for the synthetic template/resume used here.
 """
 
+import zipfile
+from collections import Counter
+
 import docx
 
 from resume_docx.generate import generate
@@ -164,6 +167,36 @@ def test_shipped_example_renders_every_section(tmp_path, template_path, example_
     jobs = [p for p in doc.paragraphs if p.style.name == "Heading 2"]
     # Five real jobs plus the Earlier Experience heading.
     assert len(jobs) >= 6, "example should show several jobs, to exercise the loop"
+
+
+def test_multiple_jobs_do_not_duplicate_bookmarks(tmp_path, template_path, example_resume):
+    """Each job row in the template carries a Word bookmark (picked up from
+    the Google Docs export); the loop that renders one row per job must not
+    emit the same bookmark id/name more than once.
+
+    docxtpl renumbers wp:docPr ids after a loop duplicates its block, but
+    not bookmark ids/names, so this previously produced the same id and name
+    once per job — invalid OOXML, and a collision that made at least one ATS
+    drop a job entry after DOCX-to-PDF conversion (duplicate bookmarks
+    collapse into duplicate PDF named destinations)."""
+    out = tmp_path / "out.docx"
+    generate(example_resume, template_path, out)
+    with zipfile.ZipFile(out) as zf:
+        xml = zf.read("word/document.xml").decode("utf-8")
+
+    from docx.oxml.ns import qn
+    from lxml import etree
+
+    root = etree.fromstring(xml.encode("utf-8"))
+    starts = root.findall(f".//{qn('w:bookmarkStart')}")
+    ends = root.findall(f".//{qn('w:bookmarkEnd')}")
+    assert starts, "fixture no longer exercises any bookmarks"
+
+    ids = [s.get(qn("w:id")) for s in starts]
+    names = [s.get(qn("w:name")) for s in starts]
+    assert len(set(ids)) == len(ids), f"duplicate bookmark ids: {Counter(ids)}"
+    assert len(set(names)) == len(names), f"duplicate bookmark names: {Counter(names)}"
+    assert sorted(ids) == sorted(e.get(qn("w:id")) for e in ends)
 
 
 def test_template_syntax_in_data_is_not_executed(tmp_path, write_resume, template_path, minimal_resume):
